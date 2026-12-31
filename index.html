@@ -29,8 +29,14 @@
 
   <details id="panel" open>
     <summary>Adjust all photos</summary>
-    <div id="sliders"></div>
-    <button id="preset" type="button">Reset to dreamcore preset</button>
+    <div class="presets">
+      <button id="dreamcore" type="button">Dreamcore</button>
+      <button id="mine" type="button" disabled>My preset</button>
+      <button id="save" type="button">Save my preset</button>
+      <button id="resetAll" type="button">Reset all</button>
+    </div>
+    <p id="presetStatus" role="status"></p>
+    <div id="sections"></div>
   </details>
 
   <template id="card">
@@ -46,6 +52,8 @@
     </article>
   </template>
 
+  <script src="look.js"></script>
+  <script src="controls.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

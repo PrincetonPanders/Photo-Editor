@@ -1,21 +1,12 @@
 'use strict';
 
-// name, label, minimum, maximum, dreamcore preset. Zero always means "no change".
-const CONTROLS = [
-  ['brightness', 'Brightness', -100, 100, 25],
-  ['contrast', 'Contrast', -100, 100, -30],
-  ['shadows', 'Lift shadows', 0, 100, 40],
-  ['tint', 'Pink tint', 0, 100, 45],
-  ['vibrance', 'Vibrance', 0, 100, 40],
-  ['glow', 'Soft glow', 0, 100, 45],
-  ['grain', 'Grain', 0, 100, 25],
-];
+// Loads photos, shows previews and saves the results.
+
 const PREVIEW_SIZE = 1200; // longest side, in pixels
+const DRAFT_SIZE = 480; // rougher preview while a control is moving
 const JPEG_QUALITY = 0.95;
 const HEIC_TIMEOUT = 60000; // give up on a stuck HEIC photo after a minute
 
-const $ = (id) => document.getElementById(id);
-const settings = {};
 const photos = [];
 let skipped = []; // names of unreadable files in the latest batch
 let settingsVersion = 0;
@@ -149,131 +140,6 @@ function freeCanvas(canvas) {
   canvas.width = canvas.height = 0;
 }
 
-/* ---------- The dreamcore look ---------- */
-
-async function applyLook(canvas, s) {
-  await applyColour(canvas, s);
-  if (s.glow) applyGlow(canvas, s.glow / 100);
-  if (s.grain) applyGrain(canvas, s.grain / 100);
-}
-
-// Brightness, contrast, shadows, vibrance and tint. Works in strips so a
-// full-size photo never needs a second full-size copy in memory.
-async function applyColour(canvas, s) {
-  const { width, height } = canvas;
-  const ctx = canvas.getContext('2d');
-  const gamma = 2 ** (-s.brightness / 100);
-  const contrast = 1 + (s.contrast / 100) * 0.6;
-  const lift = (s.shadows / 100) * 0.35;
-  const vibrance = s.vibrance / 100;
-  const tint = s.tint / 100;
-
-  const tone = new Float32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let v = (i / 255) ** gamma;
-    v = Math.min(1, Math.max(0, 0.5 + (v - 0.5) * contrast));
-    v += lift * (1 - v) ** 3;
-    tone[i] = v * 255;
-  }
-
-  const strip = 256;
-  for (let y = 0; y < height; y += strip) {
-    const image = ctx.getImageData(0, y, width, Math.min(strip, height - y));
-    const d = image.data;
-    for (let i = 0; i < d.length; i += 4) {
-      let r = tone[d[i]];
-      let g = tone[d[i + 1]];
-      let b = tone[d[i + 2]];
-      const light = 0.299 * r + 0.587 * g + 0.114 * b;
-      const max = Math.max(r, g, b);
-      const min = Math.min(r, g, b);
-
-      // Vibrance: muted colours get more of a boost than vivid ones.
-      const boost = 1 + (max ? vibrance * (min / max) : 0);
-      r = light + (r - light) * boost;
-      g = light + (g - light) * boost;
-      b = light + (b - light) * boost;
-
-      // Tint: lavender in the shadows, moving to pink in the highlights.
-      const l = light / 255;
-      d[i] = r + tint * (14 + 24 * l);
-      d[i + 1] = g - tint * 22;
-      d[i + 2] = b + tint * (44 - 14 * l);
-    }
-    ctx.putImageData(image, 0, y);
-    await pause(); // keep the page responsive
-  }
-}
-
-// A blurred copy, screened over the photo. The blur is done on a small copy,
-// which is quick and gives the same glow at preview and full size.
-function applyGlow(canvas, amount) {
-  const scale = Math.min(1, 320 / Math.max(canvas.width, canvas.height));
-  const w = Math.max(1, Math.round(canvas.width * scale));
-  const h = Math.max(1, Math.round(canvas.height * scale));
-  const small = toCanvas(canvas, w, h);
-  const sctx = small.getContext('2d');
-  const image = sctx.getImageData(0, 0, w, h);
-  const radius = Math.max(1, Math.round(Math.max(w, h) * 0.02));
-  for (let pass = 0; pass < 3; pass++) {
-    boxBlur(image.data, w, h, 4, w * 4, radius); // rows
-    boxBlur(image.data, h, w, w * 4, 4, radius); // columns
-  }
-  sctx.putImageData(image, 0, 0);
-
-  const ctx = canvas.getContext('2d');
-  ctx.save();
-  ctx.globalCompositeOperation = 'screen';
-  ctx.globalAlpha = amount * 0.6;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(small, 0, 0, canvas.width, canvas.height);
-  ctx.restore();
-  freeCanvas(small);
-}
-
-function boxBlur(data, length, lines, step, lineStep, radius) {
-  const source = new Uint8ClampedArray(length);
-  const at = (i) => source[Math.min(length - 1, Math.max(0, i))];
-  for (let line = 0; line < lines; line++) {
-    for (let channel = 0; channel < 3; channel++) {
-      const start = line * lineStep + channel;
-      for (let i = 0; i < length; i++) source[i] = data[start + i * step];
-      let sum = 0;
-      for (let i = -radius; i <= radius; i++) sum += at(i);
-      for (let i = 0; i < length; i++) {
-        data[start + i * step] = sum / (radius * 2 + 1);
-        sum += at(i + radius + 1) - at(i - radius);
-      }
-    }
-  }
-}
-
-let grainTile;
-function applyGrain(canvas, amount) {
-  if (!grainTile) {
-    grainTile = document.createElement('canvas');
-    grainTile.width = grainTile.height = 512;
-    const tctx = grainTile.getContext('2d');
-    const image = tctx.createImageData(512, 512);
-    for (let i = 0; i < image.data.length; i += 4) {
-      const v = 128 + (Math.random() + Math.random() + Math.random() - 1.5) * 170;
-      image.data[i] = image.data[i + 1] = image.data[i + 2] = v;
-      image.data[i + 3] = 255;
-    }
-    tctx.putImageData(image, 0, 0);
-  }
-  // Scale the grain with the photo so the download matches the preview.
-  const scale = Math.max(1, Math.max(canvas.width, canvas.height) / PREVIEW_SIZE);
-  const ctx = canvas.getContext('2d');
-  ctx.save();
-  ctx.globalCompositeOperation = 'overlay';
-  ctx.globalAlpha = amount * 0.6;
-  ctx.scale(scale, scale);
-  ctx.fillStyle = ctx.createPattern(grainTile, 'repeat');
-  ctx.fillRect(0, 0, canvas.width / scale, canvas.height / scale);
-  ctx.restore();
-}
-
 /* ---------- Photos ---------- */
 
 function addPhoto(file) {
@@ -323,20 +189,24 @@ function removePhoto(photo) {
   showStatus();
 }
 
-async function renderPreview(photo) {
-  if (photo.removed || photo.version === settingsVersion) return;
+// draft: a quick, smaller version for while a control is moving.
+async function renderPreview(photo, draft = false) {
+  if (photo.removed || photo.version === settingsVersion || (draft && !photo.originalUrl)) return;
   const version = settingsVersion;
   let canvas;
   try {
     if (!photo.originalUrl) await makeOriginalPreview(photo);
     const img = await loadImage(photo.originalUrl);
-    canvas = toCanvas(img, img.naturalWidth, img.naturalHeight);
-    await applyLook(canvas, { ...settings });
+    const scale = draft ? Math.min(1, DRAFT_SIZE / Math.max(img.naturalWidth, img.naturalHeight)) : 1;
+    canvas = toCanvas(img,
+      Math.max(1, Math.round(img.naturalWidth * scale)),
+      Math.max(1, Math.round(img.naturalHeight * scale)));
+    await applyLook(canvas, structuredClone(settings));
     const blob = await toJpeg(canvas);
     if (photo.removed) return;
     const oldUrl = photo.editedUrl;
     photo.editedUrl = URL.createObjectURL(blob);
-    photo.version = version;
+    if (!draft) photo.version = version;
     photo.toggle.disabled = photo.download.disabled = false;
     showPhoto(photo);
     if (oldUrl) URL.revokeObjectURL(oldUrl);
@@ -373,7 +243,7 @@ async function makeOriginalPreview(photo) {
 }
 
 function downloadPhoto(photo) {
-  const look = { ...settings };
+  const look = structuredClone(settings);
   photo.download.disabled = true;
   photo.download.textContent = 'Saving…';
   enqueue(async () => {
@@ -408,48 +278,42 @@ function saveFile(blob, name) {
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
-/* ---------- Controls ---------- */
+/* ---------- Reacting to changes ---------- */
 
+function isOnScreen(photo) {
+  const box = photo.card.getBoundingClientRect();
+  return box.bottom > 0 && box.top < innerHeight;
+}
+
+let draftQueued = false;
 let timer;
 function settingsChanged() {
   settingsVersion++;
+  const version = settingsVersion;
+
+  // Straight away: rough previews of the photos on screen. Changes that arrive
+  // while these are waiting share the same turn, so they never pile up.
+  if (!draftQueued) {
+    draftQueued = true;
+    enqueue(async () => {
+      draftQueued = false;
+      for (const photo of photos.filter(isOnScreen)) await renderPreview(photo, true);
+    });
+  }
+
+  // Once things settle: sharp previews of everything, on-screen photos first.
   clearTimeout(timer);
   timer = setTimeout(() => {
-    for (const photo of photos) enqueue(() => renderPreview(photo));
-  }, 150);
+    const ordered = [...photos].sort((a, b) => isOnScreen(b) - isOnScreen(a));
+    for (const photo of ordered) {
+      enqueue(() => (version === settingsVersion ? renderPreview(photo) : null));
+    }
+  }, 250);
 }
 
-const inputs = {};
-
-function setValue(name, value) {
-  settings[name] = Number(value);
-  inputs[name].range.value = value;
-  inputs[name].output.textContent = value;
-}
-
-function usePreset() {
-  for (const [name, , , , preset] of CONTROLS) setValue(name, preset);
-  settingsChanged();
-}
-
-for (const [name, text, min, max] of CONTROLS) {
-  const label = document.createElement('label');
-  const range = document.createElement('input');
-  const output = document.createElement('output');
-  Object.assign(range, { type: 'range', id: name, min, max });
-  range.oninput = () => {
-    setValue(name, range.value);
-    settingsChanged();
-  };
-  label.append(text, range, output);
-  $('sliders').append(label);
-  inputs[name] = { range, output };
-}
-
-$('preset').onclick = usePreset;
 $('files').onchange = (event) => {
   skipped = [];
   for (const file of event.target.files) addPhoto(file);
   event.target.value = ''; // allows choosing the same photo again
 };
-usePreset();
+setUpControls(settingsChanged);
