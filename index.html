@@ -11,49 +11,83 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <main id="board" aria-label="Photo board">
+    <div id="world"></div>
+    <p id="empty">Choose photos to start.<br>Drag to look around. Pinch or scroll to zoom.</p>
+  </main>
+
   <header>
-    <h1>Dreamcore Editor</h1>
-    <p>Your photos stay on this device.</p>
+    <div class="title">
+      <h1>Dreamcore Editor</h1>
+      <p>Your photos stay on this device.</p>
+    </div>
     <label class="choose">
       <input id="files" type="file" accept="image/*,.heic,.heif" multiple>
       <span>Choose photos</span>
     </label>
-    <p id="status" role="status"></p>
-    <p id="skipped" role="status" hidden></p>
   </header>
 
-  <main>
-    <p id="hint" hidden>Tap a photo to compare it with the original.</p>
-    <div id="grid"></div>
-  </main>
-
-  <details id="panel" open>
-    <summary>Adjust all photos</summary>
-    <div class="presets">
-      <button id="dreamcore" type="button">Dreamcore</button>
-      <button id="mine" type="button" disabled>My preset</button>
-      <button id="save" type="button">Save my preset</button>
-      <button id="resetAll" type="button">Reset all</button>
+  <div id="notes">
+    <button id="showAll" type="button" hidden>Show all</button>
+    <p id="status" role="status"></p>
+    <div id="skipped" role="status" hidden>
+      <span id="skippedText"></span>
+      <button id="skippedClose" type="button">OK</button>
     </div>
-    <p id="presetStatus" role="status"></p>
-    <div id="sections"></div>
+  </div>
+
+  <details id="panel">
+    <summary>
+      <span class="modes" role="status">
+        <strong id="mode"></strong>
+        <span id="modeName"></span>
+      </span>
+    </summary>
+    <div id="panelBody">
+      <div id="selectionTools" class="pair" hidden>
+        <button id="original" type="button">Show original</button>
+        <button id="deselect" type="button">Edit all photos</button>
+      </div>
+      <div class="pair">
+        <button id="dreamcore" type="button">Dreamcore</button>
+        <button id="mine" type="button" disabled>My preset</button>
+        <button id="save" type="button">Save my preset</button>
+        <button id="resetAll" type="button">Reset all</button>
+      </div>
+      <p id="presetStatus" role="status"></p>
+      <div id="sections"></div>
+    </div>
   </details>
+
+  <dialog id="viewer" aria-label="Full-screen photo">
+    <div id="viewerStage"><img id="viewerImage" alt="" draggable="false"></div>
+    <p id="viewerNote" role="status"></p>
+    <div class="viewerBar">
+      <button id="viewerClose" type="button">Close</button>
+      <button id="viewerOriginal" type="button">Show original</button>
+      <button id="viewerDownload" type="button">Download</button>
+    </div>
+  </dialog>
 
   <template id="card">
     <article>
-      <button class="photo" type="button" aria-pressed="false" disabled>
-        <img alt="">
-        <span class="badge">Waiting…</span>
-      </button>
+      <div class="photo" role="button" tabindex="0" aria-pressed="false">
+        <img alt="" draggable="false">
+        <span class="badge" hidden></span>
+      </div>
+      <button class="view" type="button">View</button>
       <div class="actions">
-        <button class="download" type="button" disabled>Download</button>
+        <button class="download" type="button">Download</button>
         <button class="remove" type="button">✕</button>
       </div>
     </article>
   </template>
 
+  <script src="images.js"></script>
   <script src="look.js"></script>
   <script src="controls.js"></script>
+  <script src="gestures.js"></script>
+  <script src="viewer.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

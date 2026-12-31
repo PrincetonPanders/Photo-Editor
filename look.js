@@ -12,11 +12,12 @@ const GRAIN_SIZE = 1200; // longest side at which one grain is one pixel
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const luma = (r, g, b) => 0.299 * r + 0.587 * g + 0.114 * b;
 
-async function applyLook(canvas, s) {
+// fullSize: the longest side of the full photo, when the canvas is a smaller copy.
+async function applyLook(canvas, s, fullSize = Math.max(canvas.width, canvas.height)) {
   await applyPixels(canvas, s);
   if (s.glow) applyGlow(canvas, s.glow / 100);
   if (s.vignette) applyVignette(canvas, s.vignette / 100);
-  if (s.grain) applyGrain(canvas, s.grain / 100);
+  if (s.grain) applyGrain(canvas, s.grain / 100, fullSize);
 }
 
 /* ---------- Light, curve, colour, mixer and grading ---------- */
@@ -382,7 +383,7 @@ function applyVignette(canvas, amount) {
 }
 
 let grainTile;
-function applyGrain(canvas, amount) {
+function applyGrain(canvas, amount, fullSize) {
   if (!grainTile) {
     grainTile = document.createElement('canvas');
     grainTile.width = grainTile.height = 512;
@@ -396,7 +397,7 @@ function applyGrain(canvas, amount) {
     tctx.putImageData(image, 0, 0);
   }
   // Scale the grain with the photo so the download matches the preview.
-  const scale = Math.max(1, Math.max(canvas.width, canvas.height) / GRAIN_SIZE);
+  const scale = Math.max(1, fullSize / GRAIN_SIZE) * (Math.max(canvas.width, canvas.height) / fullSize);
   const ctx = canvas.getContext('2d');
   ctx.save();
   ctx.globalCompositeOperation = 'overlay';

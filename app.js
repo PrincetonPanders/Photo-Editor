@@ -1,20 +1,23 @@
 'use strict';
 
-// Loads photos, shows previews and saves the results.
+// The board, its photos, selecting, previews and downloads.
 
-const PREVIEW_SIZE = 1200; // longest side, in pixels
+const PREVIEW_SIZE = 900; // longest side of the pictures on the board, in pixels
 const DRAFT_SIZE = 480; // rougher preview while a control is moving
-const JPEG_QUALITY = 0.95;
-const HEIC_TIMEOUT = 60000; // give up on a stuck HEIC photo after a minute
+const CARD_SIZE = 260; // longest side of a photo on the board, before zooming
+const CARD_MIN_WIDTH = 170; // leaves room for the buttons under narrow photos
+const CARD_BAR = 60; // height of the buttons under a photo
+const CARD_GAP = 20;
 
 const photos = [];
+let selected = null;
 let skipped = []; // names of unreadable files in the latest batch
-let settingsVersion = 0;
 
 /* ---------- One-at-a-time queue ---------- */
 
 let queue = Promise.resolve();
 let pending = 0;
+let opening = 0; // photos chosen but not on the board yet
 
 function enqueue(job) {
   pending++;
@@ -26,271 +29,341 @@ function enqueue(job) {
 }
 
 function showStatus() {
-  $('status').textContent = pending ? 'Working…' : '';
-  $('hint').hidden = !photos.some((photo) => photo.editedUrl);
+  let text = '';
+  if (opening) text = `Opening ${opening} ${opening === 1 ? 'photo' : 'photos'}…`;
+  else if (pending) text = 'Working…';
+  else if (photos.length && !selected) text = 'Tap a photo to select it. Hold to move it.';
+  $('status').textContent = text;
+  $('empty').hidden = photos.length > 0 || opening > 0;
+  $('showAll').hidden = !photos.length;
   $('skipped').hidden = !skipped.length;
-  $('skipped').textContent = skipped.length
-    ? `Skipped ${skipped.length} ${skipped.length === 1 ? 'file' : 'files'} that couldn't be read: ${skipped.join(', ')}`
-    : '';
+  $('skippedText').textContent = `Skipped ${skipped.length} ${skipped.length === 1 ? 'file' : 'files'} that couldn't be read: ${skipped.join(', ')}`;
 }
 
-const pause = () => new Promise((resolve) => setTimeout(resolve));
+/* ---------- Board ---------- */
 
-/* ---------- Image helpers ---------- */
+const NOTES_ROW = 56; // the "Show all" row under the title bar
+const isPhone = () => innerWidth < 800;
+let boardMoved = false; // has the board been panned or zoomed yet?
+const view = { x: innerWidth / 2, y: innerHeight / 2, zoom: isPhone() ? 0.7 : 1 };
 
-function loadImage(url) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error("This browser can't open this file"));
-    img.src = url;
+function updateBoard() {
+  const { x, y, zoom } = view;
+  $('world').style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
+  $('world').style.setProperty('--unzoom', 1 / zoom);
+  let dots = 40 * zoom;
+  while (dots < 20) dots *= 2;
+  $('board').style.backgroundSize = `${dots}px ${dots}px, 100% 100%`;
+  $('board').style.backgroundPosition = `${x}px ${y}px, 0 0`;
+}
+
+// The part of the screen not covered by the title bar or the panel.
+function openArea() {
+  const panel = $('panel').getBoundingClientRect();
+  const top = document.querySelector('header').getBoundingClientRect().bottom + NOTES_ROW;
+  return isPhone()
+    ? { left: 0, top, right: innerWidth, bottom: panel.top }
+    : { left: 0, top, right: panel.left, bottom: innerHeight };
+}
+
+// Finds the open space nearest the middle of the current view, by checking
+// wider and wider rings of positions around it.
+function findSpace(width, height) {
+  const area = openArea();
+  const across = (area.right - area.left) / view.zoom;
+  const down = Math.max(100, area.bottom - area.top) / view.zoom;
+  const startX = ((area.left + area.right) / 2 - view.x) / view.zoom - width / 2;
+  const startY = ((area.top + area.bottom) / 2 - view.y) / view.zoom - height / 2;
+  const isFree = (x, y) => photos.every((p) =>
+    x >= p.x + p.w + CARD_GAP || p.x >= x + width + CARD_GAP
+    || y >= p.y + p.h + CARD_GAP || p.y >= y + height + CARD_GAP);
+
+  const step = 20;
+  let best = null;
+  // Distances are relative to the screen's shape, so the view fills up first.
+  for (let ring = 0; !best || (ring * step) / Math.max(across, down) < best.distance; ring++) {
+    for (let i = -ring; i <= ring; i++) {
+      const edge = Math.abs(i) === ring;
+      for (let j = -ring; j <= ring; j += edge ? 1 : Math.max(1, ring * 2)) {
+        const distance = Math.hypot((i * step) / across, (j * step) / down);
+        if (best && distance >= best.distance) continue;
+        const x = startX + i * step;
+        const y = startY + j * step;
+        if (isFree(x, y)) best = { x, y, distance };
+      }
+    }
+  }
+  return best;
+}
+
+function placeCard(photo) {
+  photo.card.style.left = `${photo.x}px`;
+  photo.card.style.top = `${photo.y}px`;
+}
+
+function showAll() {
+  const area = openArea();
+  const left = Math.min(...photos.map((p) => p.x));
+  const top = Math.min(...photos.map((p) => p.y));
+  const width = Math.max(...photos.map((p) => p.x + p.w)) - left;
+  const height = Math.max(...photos.map((p) => p.y + p.h)) - top;
+  const margin = 16;
+  const zoom = Math.min((area.right - area.left - margin * 2) / width, (area.bottom - area.top - margin * 2) / height);
+  view.zoom = Math.min(1, Math.max(boardLimits()[0], zoom));
+  view.x = (area.left + area.right) / 2 - (left + width / 2) * view.zoom;
+  view.y = (area.top + area.bottom) / 2 - (top + height / 2) * view.zoom;
+  updateBoard();
+}
+
+const boardLimits = () => [0.08, 4];
+
+// Slides the board only if the middle of the photo is hidden.
+function bringIntoView(photo) {
+  const area = openArea();
+  const x = view.x + (photo.x + photo.w / 2) * view.zoom;
+  const y = view.y + (photo.y + (photo.h - CARD_BAR) / 2) * view.zoom;
+  if (x < area.left || x > area.right) view.x += (area.left + area.right) / 2 - x;
+  if (y < area.top || y > area.bottom) view.y += (area.top + area.bottom) / 2 - y;
+  updateBoard();
+}
+
+function isOnScreen(photo) {
+  const box = photo.card.getBoundingClientRect();
+  return box.bottom > 0 && box.top < innerHeight && box.right > 0 && box.left < innerWidth;
+}
+
+const photoAt = (target) => photos.find((photo) => photo.card.contains(target));
+
+function setUpBoard() {
+  let moving = null;
+  panZoom($('board'), {
+    view,
+    limits: boardLimits,
+    update() {
+      boardMoved = true;
+      updateBoard();
+    },
+    onTap: (target) => select(photoAt(target) || null),
+    onHold(target) {
+      moving = target.closest('button') ? null : photoAt(target);
+      if (!moving) return false;
+      moving.card.classList.add('moving');
+      $('world').append(moving.card); // bring to the front
+      navigator.vibrate?.(15);
+      return true;
+    },
+    onMove(dx, dy) {
+      moving.x += dx;
+      moving.y += dy;
+      placeCard(moving);
+    },
+    onDrop() {
+      moving.card.classList.remove('moving');
+      moving = null;
+    },
   });
-}
-
-// Opens a photo file: with the browser if it can, otherwise as HEIC.
-// Call close() when done to free the memory.
-async function openPhoto(file) {
-  const url = URL.createObjectURL(file);
-  try {
-    const img = await loadImage(url);
-    return {
-      source: img,
-      width: img.naturalWidth,
-      height: img.naturalHeight,
-      close() { img.src = ''; URL.revokeObjectURL(url); },
-    };
-  } catch (error) {
-    URL.revokeObjectURL(url);
-    if (!(await looksLikeHeic(file))) throw error;
-    const bitmap = await convertHeic(file);
-    return { source: bitmap, width: bitmap.width, height: bitmap.height, close: () => bitmap.close() };
-  }
-}
-
-// Checks the contents, because HEIC photos are sometimes misnamed .jpg.
-async function looksLikeHeic(file) {
-  const start = String.fromCharCode(...new Uint8Array(await file.slice(4, 12).arrayBuffer()));
-  return /^ftyp(hei|hev|mif1|msf1)/.test(start);
-}
-
-async function convertHeic(file) {
-  const buffer = await file.arrayBuffer();
-  if (location.protocol === 'file:') {
-    await loadScript('vendor/libheif/libheif-bundle.js');
-    await loadScript('heic.js');
-    return decodeHeic(buffer);
-  }
-  // A new worker each time: closing it hands all its memory back.
-  const worker = new Worker('heic.js');
-  let timeout;
-  try {
-    return await new Promise((resolve, reject) => {
-      timeout = setTimeout(() => reject(new Error('HEIC photo took too long')), HEIC_TIMEOUT);
-      worker.onmessage = ({ data }) => (data.bitmap ? resolve(data.bitmap) : reject(new Error(data.error)));
-      worker.onerror = () => reject(new Error('HEIC converter failed'));
-      worker.postMessage(buffer, [buffer]);
-    });
-  } finally {
-    clearTimeout(timeout);
-    worker.terminate();
-  }
-}
-
-const scripts = {};
-function loadScript(src) {
-  scripts[src] ??= new Promise((resolve, reject) => {
-    const script = document.createElement('script');
-    script.onload = resolve;
-    script.onerror = () => reject(new Error(`Could not load ${src}`));
-    script.src = src;
-    document.head.append(script);
+  // Tabbing to a photo must move the board, not scroll it.
+  $('board').addEventListener('scroll', () => $('board').scrollTo(0, 0));
+  $('board').addEventListener('focusin', (event) => {
+    const photo = photoAt(event.target);
+    if (photo && event.target.matches(':focus-visible')) bringIntoView(photo);
   });
-  return scripts[src];
+  updateBoard();
 }
 
-// Draws at the given size. The browser applies the photo's EXIF rotation.
-function toCanvas(img, width, height) {
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) throw new Error('Photo is too large for this device');
-  ctx.fillStyle = '#fff'; // JPEG has no transparency
-  ctx.fillRect(0, 0, width, height);
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(img, 0, 0, width, height);
-  // Over a phone's canvas limit, drawing silently does nothing.
-  if (ctx.getImageData(width - 1, height - 1, 1, 1).data[3] !== 255) {
-    freeCanvas(canvas);
-    throw new Error('Photo is too large for this device');
+/* ---------- Selecting: edit one photo or all of them ---------- */
+
+function select(photo) {
+  if (selected === photo) return;
+  if (selected) {
+    selected.card.classList.remove('selected');
+    selected.frame.setAttribute('aria-pressed', false);
+    if (selected.showOriginal) toggleOriginal(selected);
   }
-  return canvas;
+  selected = photo;
+  if (photo) {
+    photo.card.classList.add('selected');
+    photo.frame.setAttribute('aria-pressed', true);
+    bringIntoView(photo);
+  }
+  showPanel();
+  showStatus();
 }
 
-function toJpeg(canvas) {
-  return new Promise((resolve, reject) => {
-    canvas.toBlob(
-      (blob) => (blob ? resolve(blob) : reject(new Error('Not enough memory for this photo'))),
-      'image/jpeg', JPEG_QUALITY);
+// Points the panel at the selected photo, or at all of them.
+function showPanel() {
+  const count = photos.length;
+  $('mode').textContent = selected ? 'Editing only this photo'
+    : count > 1 ? `Editing all ${count} photos` : count ? 'Editing all photos' : 'Adjustments';
+  $('modeName').textContent = selected ? selected.file.name
+    : count ? 'Tap a photo to edit just that one' : 'Choose photos to start';
+  $('panel').classList.toggle('single', Boolean(selected));
+  $('panelBody').inert = !count;
+  $('selectionTools').hidden = !selected;
+  if (selected) $('original').textContent = selected.showOriginal ? 'Show edited' : 'Show original';
+
+  const looks = selected ? [selected.look] : photos.map((photo) => photo.look);
+  if (!looks.length) looks.push(cleanSettings(DREAMCORE));
+  const mixedKeys = Object.keys(looks[0]).filter((key) => {
+    const first = JSON.stringify(looks[0][key]);
+    return looks.some((look) => JSON.stringify(look[key]) !== first);
   });
+  showSettings(looks[0], mixedKeys);
 }
 
-// Safari holds on to canvas memory unless the size is reset.
-function freeCanvas(canvas) {
-  canvas.width = canvas.height = 0;
+// Copies just the changed settings, leaving each photo's others alone.
+function settingsChanged(keys) {
+  for (const photo of selected ? [selected] : photos) {
+    for (const key of keys) photo.look[key] = structuredClone(settings[key]);
+    photo.wanted++;
+    if (photo.showOriginal) toggleOriginal(photo);
+  }
+  refreshPreviews();
 }
 
 /* ---------- Photos ---------- */
 
 function addPhoto(file) {
-  const card = $('card').content.firstElementChild.cloneNode(true);
-  const photo = {
-    file,
-    card,
-    img: card.querySelector('img'),
-    badge: card.querySelector('.badge'),
-    toggle: card.querySelector('.photo'),
-    download: card.querySelector('.download'),
-    originalUrl: null, // small preview of the original
-    editedUrl: null, // small preview of the edit
-    version: -1,
-    showOriginal: false,
-    removed: false,
-  };
-  photo.img.alt = file.name;
-  photo.toggle.setAttribute('aria-label', `Show original of ${file.name}`);
-  photo.download.setAttribute('aria-label', `Download ${file.name}`);
-  card.querySelector('.remove').setAttribute('aria-label', `Remove ${file.name}`);
-
-  photo.toggle.onclick = () => {
-    photo.showOriginal = !photo.showOriginal;
-    showPhoto(photo);
-  };
-  photo.download.onclick = () => downloadPhoto(photo);
-  card.querySelector('.remove').onclick = () => removePhoto(photo);
-
-  photos.push(photo);
-  $('grid').append(card);
-  enqueue(() => renderPreview(photo));
+  opening++;
+  enqueue(async () => {
+    const photo = {
+      file,
+      look: cleanSettings(DREAMCORE),
+      wanted: 1, // goes up with every change to the look
+      rendered: 0, // the change shown by the sharp preview
+      drafted: 0, // the change shown by the rough preview
+      showOriginal: false,
+      removed: false,
+    };
+    try {
+      await makeOriginalPreview(photo);
+      makeCard(photo);
+      await renderPreview(photo);
+      if (!photo.editedUrl) throw photo.error;
+      Object.assign(photo, findSpace(photo.w, photo.h));
+      placeCard(photo);
+      photos.push(photo);
+      $('world').append(photo.card);
+      if (!selected) showPanel();
+    } catch (error) {
+      // Couldn't be opened: carry on with the rest.
+      console.warn(`Skipped ${file.name}:`, error);
+      if (photo.originalUrl) URL.revokeObjectURL(photo.originalUrl);
+      skipped.push(file.name);
+    } finally {
+      opening--;
+      // Start with the whole first batch showing, unless already looking around.
+      if (!opening && !boardMoved && photos.length) {
+        boardMoved = true;
+        showAll();
+      }
+    }
+  });
 }
 
-function showPhoto(photo) {
-  photo.img.src = photo.showOriginal ? photo.originalUrl : photo.editedUrl;
-  photo.badge.textContent = photo.showOriginal ? 'Original' : 'Edited';
-  photo.toggle.setAttribute('aria-pressed', photo.showOriginal);
+function makeCard(photo) {
+  const { file } = photo;
+  const card = $('card').content.firstElementChild.cloneNode(true);
+  Object.assign(photo, {
+    card,
+    frame: card.querySelector('.photo'),
+    img: card.querySelector('img'),
+    badge: card.querySelector('.badge'),
+    download: card.querySelector('.download'),
+  });
+  const scale = CARD_SIZE / Math.max(photo.width, photo.height);
+  const imageHeight = Math.max(40, Math.round(photo.height * scale));
+  photo.w = Math.max(CARD_MIN_WIDTH, Math.round(photo.width * scale));
+  photo.h = imageHeight + CARD_BAR;
+  card.style.width = `${photo.w}px`;
+  photo.frame.style.height = `${imageHeight}px`;
+
+  photo.img.alt = file.name;
+  photo.frame.setAttribute('aria-label', `Select ${file.name}`);
+  photo.frame.onkeydown = (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    select(selected === photo ? null : photo);
+  };
+  photo.download.setAttribute('aria-label', `Download ${file.name}`);
+  photo.download.onclick = () => downloadPhoto(photo);
+  card.querySelector('.view').onclick = () => openViewer(photo);
+  const remove = card.querySelector('.remove');
+  remove.setAttribute('aria-label', `Remove ${file.name}`);
+  remove.onclick = () => removePhoto(photo);
 }
 
 function removePhoto(photo) {
+  const edited = JSON.stringify(photo.look) !== JSON.stringify(cleanSettings(DREAMCORE));
+  if (edited && !confirm(`Remove ${photo.file.name} and its edits from the board?`)) return;
+  if (selected === photo) select(null);
   photo.removed = true;
   photo.card.remove();
   photos.splice(photos.indexOf(photo), 1);
   URL.revokeObjectURL(photo.originalUrl);
   URL.revokeObjectURL(photo.editedUrl);
+  if (!selected) showPanel();
   showStatus();
 }
 
+function showPhoto(photo) {
+  photo.img.src = photo.showOriginal ? photo.originalUrl : photo.editedUrl;
+  photo.badge.textContent = 'Original';
+  photo.badge.hidden = !photo.showOriginal;
+}
+
+function toggleOriginal(photo) {
+  photo.showOriginal = !photo.showOriginal;
+  showPhoto(photo);
+  if (selected === photo) $('original').textContent = photo.showOriginal ? 'Show edited' : 'Show original';
+}
+
+// Opens the full photo once, then keeps only a small copy for the board.
+async function makeOriginalPreview(photo) {
+  const canvas = await openAsCanvas(photo.file, PREVIEW_SIZE, photo);
+  try {
+    photo.originalUrl = URL.createObjectURL(await toJpeg(canvas));
+  } finally {
+    freeCanvas(canvas);
+  }
+}
+
+/* ---------- Previews ---------- */
+
 // draft: a quick, smaller version for while a control is moving.
 async function renderPreview(photo, draft = false) {
-  if (photo.removed || photo.version === settingsVersion || (draft && !photo.originalUrl)) return;
-  const version = settingsVersion;
+  const { wanted } = photo;
+  if (photo.removed || photo.rendered === wanted || (draft && photo.drafted === wanted)) return;
   let canvas;
   try {
-    if (!photo.originalUrl) await makeOriginalPreview(photo);
     const img = await loadImage(photo.originalUrl);
-    const scale = draft ? Math.min(1, DRAFT_SIZE / Math.max(img.naturalWidth, img.naturalHeight)) : 1;
-    canvas = toCanvas(img,
-      Math.max(1, Math.round(img.naturalWidth * scale)),
-      Math.max(1, Math.round(img.naturalHeight * scale)));
-    await applyLook(canvas, structuredClone(settings));
+    canvas = toCanvas(img, ...fitWithin(img.naturalWidth, img.naturalHeight, draft ? DRAFT_SIZE : Infinity));
+    await applyLook(canvas, structuredClone(photo.look), Math.max(photo.width, photo.height));
     const blob = await toJpeg(canvas);
     if (photo.removed) return;
     const oldUrl = photo.editedUrl;
     photo.editedUrl = URL.createObjectURL(blob);
-    if (!draft) photo.version = version;
-    photo.toggle.disabled = photo.download.disabled = false;
+    photo[draft ? 'drafted' : 'rendered'] = wanted;
     showPhoto(photo);
     if (oldUrl) URL.revokeObjectURL(oldUrl);
   } catch (error) {
     if (photo.removed) return;
-    if (photo.editedUrl) {
-      photo.badge.textContent = error.message;
-    } else {
-      // Never opened: drop it from the grid and carry on with the rest.
-      console.warn(`Skipped ${photo.file.name}:`, error);
-      skipped.push(photo.file.name);
-      removePhoto(photo);
-    }
+    photo.error = error;
+    showProblem(photo, error.message);
   } finally {
     if (canvas) freeCanvas(canvas);
   }
 }
 
-// Opens the full photo once, then keeps only a small copy for editing.
-async function makeOriginalPreview(photo) {
-  const opened = await openPhoto(photo.file);
-  try {
-    const { source, width, height } = opened;
-    const scale = Math.min(1, PREVIEW_SIZE / Math.max(width, height));
-    const canvas = toCanvas(source,
-      Math.max(1, Math.round(width * scale)),
-      Math.max(1, Math.round(height * scale)));
-    const blob = await toJpeg(canvas);
-    freeCanvas(canvas);
-    if (!photo.removed) photo.originalUrl = URL.createObjectURL(blob);
-  } finally {
-    opened.close();
-  }
-}
-
-function downloadPhoto(photo) {
-  const look = structuredClone(settings);
-  photo.download.disabled = true;
-  photo.download.textContent = 'Saving…';
-  enqueue(async () => {
-    let canvas;
-    try {
-      if (photo.removed) return;
-      const opened = await openPhoto(photo.file);
-      try {
-        canvas = toCanvas(opened.source, opened.width, opened.height);
-      } finally {
-        opened.close();
-      }
-      await applyLook(canvas, look);
-      saveFile(await toJpeg(canvas), photo.file.name.replace(/\.[^.]+$/, '') + '-dreamcore.jpg');
-    } catch (error) {
-      photo.badge.textContent = `Download failed: ${error.message}`;
-    } finally {
-      if (canvas) freeCanvas(canvas);
-      photo.download.disabled = false;
-      photo.download.textContent = 'Download';
-    }
-  });
-}
-
-function saveFile(blob, name) {
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(blob);
-  link.download = name;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-}
-
-/* ---------- Reacting to changes ---------- */
-
-function isOnScreen(photo) {
-  const box = photo.card.getBoundingClientRect();
-  return box.bottom > 0 && box.top < innerHeight;
+function showProblem(photo, text) {
+  photo.badge.textContent = text;
+  photo.badge.hidden = false;
 }
 
 let draftQueued = false;
-let timer;
-function settingsChanged() {
-  settingsVersion++;
-  const version = settingsVersion;
-
+let settleTimer;
+let batch = 0;
+function refreshPreviews() {
   // Straight away: rough previews of the photos on screen. Changes that arrive
   // while these are waiting share the same turn, so they never pile up.
   if (!draftQueued) {
@@ -301,19 +374,66 @@ function settingsChanged() {
     });
   }
 
-  // Once things settle: sharp previews of everything, on-screen photos first.
-  clearTimeout(timer);
-  timer = setTimeout(() => {
-    const ordered = [...photos].sort((a, b) => isOnScreen(b) - isOnScreen(a));
-    for (const photo of ordered) {
-      enqueue(() => (version === settingsVersion ? renderPreview(photo) : null));
-    }
+  // Once things settle: sharp previews of everything that changed, on-screen first.
+  clearTimeout(settleTimer);
+  const id = ++batch;
+  settleTimer = setTimeout(() => {
+    const ordered = photos.filter((photo) => photo.rendered !== photo.wanted)
+      .sort((a, b) => isOnScreen(b) - isOnScreen(a));
+    for (const photo of ordered) enqueue(() => (id === batch ? renderPreview(photo) : null));
   }, 250);
 }
+
+/* ---------- Downloads ---------- */
+
+function showDownloadState(photo) {
+  const buttons = [photo.download];
+  if (viewer.photo === photo) buttons.push($('viewerDownload'));
+  for (const button of buttons) {
+    button.disabled = Boolean(photo.saving);
+    button.textContent = photo.saving ? 'Saving…' : 'Download';
+  }
+}
+
+// Goes back to the original file and edits it at full size.
+function downloadPhoto(photo) {
+  const look = structuredClone(photo.look);
+  photo.saving = true;
+  showDownloadState(photo);
+  enqueue(async () => {
+    let canvas;
+    try {
+      if (photo.removed) return;
+      canvas = await openAsCanvas(photo.file);
+      await applyLook(canvas, look);
+      saveFile(await toJpeg(canvas), photo.file.name.replace(/\.[^.]+$/, '') + '-dreamcore.jpg');
+    } catch (error) {
+      showProblem(photo, `Download failed: ${error.message}`);
+      if (viewer.photo === photo) $('viewerNote').textContent = `Download failed: ${error.message}`;
+    } finally {
+      if (canvas) freeCanvas(canvas);
+      photo.saving = false;
+      showDownloadState(photo);
+    }
+  });
+}
+
+/* ---------- Start ---------- */
 
 $('files').onchange = (event) => {
   skipped = [];
   for (const file of event.target.files) addPhoto(file);
   event.target.value = ''; // allows choosing the same photo again
 };
+$('showAll').onclick = showAll;
+$('skippedClose').onclick = () => { skipped = []; showStatus(); };
+$('original').onclick = () => toggleOriginal(selected);
+$('deselect').onclick = () => select(null);
+$('panel').open = !isPhone(); // phones start with the whole board showing
+$('panel').addEventListener('toggle', () => { if ($('panel').open && selected) bringIntoView(selected); });
+
 setUpControls(settingsChanged);
+setUpBoard();
+setUpViewer();
+showPanel();
+showStatus();

@@ -1,6 +1,7 @@
 'use strict';
 
-// Builds the adjustment panel and keeps `settings` up to date.
+// Builds the adjustment panel. `settings` holds what the panel is showing;
+// app.js decides which photos a change goes to.
 
 const $ = (id) => document.getElementById(id);
 const SAVED_PRESET = 'dreamcore-editor-preset';
@@ -65,22 +66,45 @@ const DREAMCORE = {
 
 const straightCurve = () => [[0, 0], [255, 255]];
 const settings = {};
+const mixed = new Set(); // settings that differ between the photos being edited
 const refreshers = []; // each one updates part of the panel from settings
 let onChange = () => {};
+let curvePoint = -1; // selected point on the curve
 
-function changed() {
+function refreshPanel() {
   for (const refresh of refreshers) refresh();
-  onChange();
 }
 
-// Replaces every setting. Anything missing or invalid becomes "no change".
-function useSettings(values) {
+function changed(...keys) {
+  for (const key of keys) mixed.delete(key);
+  refreshPanel();
+  onChange(keys);
+}
+
+// A complete set of settings. Anything missing or invalid becomes "no change".
+function cleanSettings(values) {
+  const clean = {};
   for (const [key, [min, max]] of Object.entries(RANGES)) {
     const value = Number(values[key]);
-    settings[key] = Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : 0;
+    clean[key] = Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : 0;
   }
-  settings.curve = validCurve(values.curve) ? values.curve.map((p) => [...p]) : straightCurve();
-  changed();
+  clean.curve = validCurve(values.curve) ? values.curve.map((p) => [...p]) : straightCurve();
+  return clean;
+}
+
+// Shows settings in the panel without changing any photo.
+function showSettings(values, mixedKeys = []) {
+  Object.assign(settings, structuredClone(values));
+  mixed.clear();
+  for (const key of mixedKeys) mixed.add(key);
+  curvePoint = -1;
+  refreshPanel();
+}
+
+function useSettings(values) {
+  Object.assign(settings, cleanSettings(values));
+  curvePoint = -1;
+  changed(...Object.keys(settings));
 }
 
 function validCurve(points) {
@@ -103,12 +127,12 @@ function slider(label, [min, max], step, getKey) {
   const output = element('output');
   range.oninput = () => {
     settings[getKey()] = Number(range.value);
-    changed();
+    changed(getKey());
   };
   refreshers.push(() => {
     const value = settings[getKey()];
     range.value = value;
-    output.textContent = (value > 0 && min < 0 ? '+' : '') + (step < 1 ? value.toFixed(2) : value);
+    output.textContent = mixed.has(getKey()) ? 'Mixed' : (value > 0 && min < 0 ? '+' : '') + (step < 1 ? value.toFixed(2) : value);
   });
   return element('label', { className: 'slider' }, label, range, output);
 }
@@ -117,11 +141,11 @@ function section(title, keys, ...content) {
   const reset = element('button', { type: 'button', className: 'reset', textContent: `Reset ${title.toLowerCase()}` });
   reset.onclick = () => {
     for (const key of keys) settings[key] = key === 'curve' ? straightCurve() : 0;
-    changed();
+    changed(...keys);
   };
   const dot = element('span', { className: 'dot', title: 'Edited' });
   refreshers.push(() => {
-    dot.hidden = !keys.some((key) => (key === 'curve'
+    dot.hidden = !keys.some((key) => mixed.has(key) || (key === 'curve'
       ? JSON.stringify(settings.curve) !== JSON.stringify(straightCurve())
       : settings[key] && !(key.startsWith('grade_') && key.endsWith('_h')))); // hue alone does nothing
   });
@@ -152,7 +176,7 @@ function curveSection() {
   const line = svg.querySelector('.line');
   const dots = svg.querySelector('g');
   const remove = element('button', { type: 'button', textContent: 'Remove point' });
-  let selected = -1;
+  const help = element('p', { className: 'help' });
 
   const isEnd = (i) => i <= 0 || i >= settings.curve.length - 1;
 
@@ -161,7 +185,7 @@ function curveSection() {
     const low = i ? points[i - 1][0] + 4 : 0;
     const high = i < points.length - 1 ? points[i + 1][0] - 4 : 255;
     points[i] = [Math.round(Math.min(high, Math.max(low, x))), Math.round(Math.min(255, Math.max(0, y)))];
-    changed();
+    changed('curve');
   }
 
   function position(event) {
@@ -177,28 +201,28 @@ function curveSection() {
     const distances = points.map((p) => Math.hypot(p[0] - x, p[1] - y));
     const nearest = distances.indexOf(Math.min(...distances));
     if (distances[nearest] <= reach) {
-      selected = nearest;
-      changed();
+      curvePoint = nearest;
+      refreshPanel();
     } else {
       let i = points.findIndex((p) => p[0] > x);
       if (i === -1) i = points.length;
       // Needs room next to its neighbours, inside the two end points.
       if (i === 0 || i === points.length || points[i][0] - points[i - 1][0] < 8) return;
       points.splice(i, 0, [x, y]);
-      selected = i;
+      curvePoint = i;
       move(i, x, y);
     }
     svg.setPointerCapture(event.pointerId);
   };
   svg.onpointermove = (event) => {
-    if (svg.hasPointerCapture(event.pointerId) && settings.curve[selected]) move(selected, ...position(event));
+    if (svg.hasPointerCapture(event.pointerId) && settings.curve[curvePoint]) move(curvePoint, ...position(event));
   };
 
   remove.onclick = () => {
-    if (isEnd(selected)) return;
-    settings.curve.splice(selected, 1);
-    selected = -1;
-    changed();
+    if (isEnd(curvePoint)) return;
+    settings.curve.splice(curvePoint, 1);
+    curvePoint = -1;
+    changed('curve');
   };
   svg.onkeydown = (event) => {
     if (event.key === 'Delete' || event.key === 'Backspace') {
@@ -206,14 +230,14 @@ function curveSection() {
       remove.onclick();
     }
     const step = { ArrowLeft: [-2, 0], ArrowRight: [2, 0], ArrowUp: [0, 2], ArrowDown: [0, -2] }[event.key];
-    if (!step || !settings.curve[selected]) return;
+    if (!step || !settings.curve[curvePoint]) return;
     event.preventDefault();
-    const [x, y] = settings.curve[selected];
-    move(selected, x + step[0], y + step[1]);
+    const [x, y] = settings.curve[curvePoint];
+    move(curvePoint, x + step[0], y + step[1]);
   };
 
   refreshers.push(() => {
-    if (selected >= settings.curve.length) selected = -1;
+    if (curvePoint >= settings.curve.length) curvePoint = -1;
     const curve = curveFunction(settings.curve);
     let path = '';
     for (let x = 0; x <= 255; x += 3) path += `${path ? 'L' : 'M'}${x} ${(255 - curve(x)).toFixed(1)}`;
@@ -223,13 +247,16 @@ function curveSection() {
       dot.setAttribute('cx', x);
       dot.setAttribute('cy', 255 - y);
       dot.setAttribute('r', 7);
-      if (i === selected) dot.setAttribute('class', 'selected');
+      if (i === curvePoint) dot.setAttribute('class', 'selected');
       return dot;
     }));
-    remove.disabled = isEnd(selected);
+    remove.disabled = isEnd(curvePoint);
+    help.textContent = mixed.has('curve')
+      ? 'Your photos have different curves. Changing this one gives it to all of them.'
+      : 'Tap to add a point, then drag it.';
   });
   section('Point curve', ['curve'],
-    element('p', { className: 'help', textContent: 'Tap to add a point, then drag it.' }), svg, remove);
+    help, svg, remove);
 }
 
 /* ---------- Color mixer ---------- */
@@ -243,7 +270,7 @@ function mixerSection() {
     chip.setAttribute('aria-label', name);
     chip.onclick = () => {
       current = name;
-      for (const refresh of refreshers) refresh();
+      refreshPanel();
     };
     refreshers.push(() => chip.setAttribute('aria-pressed', name === current));
     return chip;
@@ -268,7 +295,7 @@ function gradingSection() {
       const y = ((event.clientY - box.top) / box.height) * 2 - 1;
       settings[key('h')] = Math.round((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
       settings[key('s')] = Math.min(100, Math.round(Math.hypot(x, y) * 100));
-      changed();
+      changed(key('h'), key('s'));
     };
     wheel.onpointerdown = (event) => {
       if (!event.isPrimary) return;
@@ -281,6 +308,7 @@ function gradingSection() {
     refreshers.push(() => {
       const angle = (settings[key('h')] * Math.PI) / 180;
       const radius = settings[key('s')] / 2;
+      handle.hidden = mixed.has(key('h')) || mixed.has(key('s'));
       handle.style.left = `${50 + Math.cos(angle) * radius}%`;
       handle.style.top = `${50 + Math.sin(angle) * radius}%`;
     });
@@ -292,9 +320,10 @@ function gradingSection() {
       input.oninput = () => {
         if (input.value === '') return; // still typing
         settings[key(part)] = Math.min(max, Math.max(min, Math.round(input.valueAsNumber)));
-        changed();
+        changed(key(part));
       };
-      const show = () => { input.value = settings[key(part)]; };
+      input.placeholder = 'Mixed';
+      const show = () => { input.value = mixed.has(key(part)) ? '' : settings[key(part)]; };
       input.onblur = show;
       refreshers.push(() => { if (document.activeElement !== input) show(); });
       return element('label', { title: label }, label.slice(0, 3), input);
@@ -318,10 +347,19 @@ function readSaved() {
 function setUpPresets() {
   const say = (text) => { $('presetStatus').textContent = text; };
   const showSaved = () => { $('mine').disabled = !readSaved(); };
-  $('dreamcore').onclick = () => { useSettings(DREAMCORE); say('Dreamcore preset applied.'); };
-  $('resetAll').onclick = () => { useSettings({}); say('All adjustments cleared.'); };
-  $('mine').onclick = () => { useSettings(readSaved() || {}); say('Your preset applied.'); };
+  const apply = (values, text) => {
+    if (mixed.size && !confirm("Your photos have different edits. Replace them all?")) return;
+    useSettings(values);
+    say(text);
+  };
+  $('dreamcore').onclick = () => apply(DREAMCORE, 'Dreamcore preset applied.');
+  $('resetAll').onclick = () => apply({}, 'All adjustments cleared.');
+  $('mine').onclick = () => apply(readSaved() || {}, 'Your preset applied.');
   $('save').onclick = () => {
+    if (mixed.size) {
+      say('Your photos have different edits. Select the one whose look you want to save.');
+      return;
+    }
     if (readSaved() && !confirm('Replace your saved preset with the current settings?')) return;
     try {
       localStorage.setItem(SAVED_PRESET, JSON.stringify(settings));
@@ -343,5 +381,4 @@ function setUpControls(callback) {
   sliderSection('Effects', ['texture', 'clarity', 'dehaze', 'vignette', 'glow', 'grain']);
   setUpPresets();
   onChange = callback;
-  useSettings(DREAMCORE);
 }
