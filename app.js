@@ -12,10 +12,12 @@ const CONTROLS = [
 ];
 const PREVIEW_SIZE = 1200; // longest side, in pixels
 const JPEG_QUALITY = 0.95;
+const HEIC_TIMEOUT = 60000; // give up on a stuck HEIC photo after a minute
 
 const $ = (id) => document.getElementById(id);
 const settings = {};
 const photos = [];
+let skipped = []; // names of unreadable files in the latest batch
 let settingsVersion = 0;
 
 /* ---------- One-at-a-time queue ---------- */
@@ -34,7 +36,11 @@ function enqueue(job) {
 
 function showStatus() {
   $('status').textContent = pending ? 'Working…' : '';
-  $('hint').hidden = !photos.length;
+  $('hint').hidden = !photos.some((photo) => photo.editedUrl);
+  $('skipped').hidden = !skipped.length;
+  $('skipped').textContent = skipped.length
+    ? `Skipped ${skipped.length} ${skipped.length === 1 ? 'file' : 'files'} that couldn't be read: ${skipped.join(', ')}`
+    : '';
 }
 
 const pause = () => new Promise((resolve) => setTimeout(resolve));
@@ -48,6 +54,67 @@ function loadImage(url) {
     img.onerror = () => reject(new Error("This browser can't open this file"));
     img.src = url;
   });
+}
+
+// Opens a photo file: with the browser if it can, otherwise as HEIC.
+// Call close() when done to free the memory.
+async function openPhoto(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await loadImage(url);
+    return {
+      source: img,
+      width: img.naturalWidth,
+      height: img.naturalHeight,
+      close() { img.src = ''; URL.revokeObjectURL(url); },
+    };
+  } catch (error) {
+    URL.revokeObjectURL(url);
+    if (!(await looksLikeHeic(file))) throw error;
+    const bitmap = await convertHeic(file);
+    return { source: bitmap, width: bitmap.width, height: bitmap.height, close: () => bitmap.close() };
+  }
+}
+
+// Checks the contents, because HEIC photos are sometimes misnamed .jpg.
+async function looksLikeHeic(file) {
+  const start = String.fromCharCode(...new Uint8Array(await file.slice(4, 12).arrayBuffer()));
+  return /^ftyp(hei|hev|mif1|msf1)/.test(start);
+}
+
+async function convertHeic(file) {
+  const buffer = await file.arrayBuffer();
+  if (location.protocol === 'file:') {
+    await loadScript('vendor/libheif/libheif-bundle.js');
+    await loadScript('heic.js');
+    return decodeHeic(buffer);
+  }
+  // A new worker each time: closing it hands all its memory back.
+  const worker = new Worker('heic.js');
+  let timeout;
+  try {
+    return await new Promise((resolve, reject) => {
+      timeout = setTimeout(() => reject(new Error('HEIC photo took too long')), HEIC_TIMEOUT);
+      worker.onmessage = ({ data }) => (data.bitmap ? resolve(data.bitmap) : reject(new Error(data.error)));
+      worker.onerror = () => reject(new Error('HEIC converter failed'));
+      worker.postMessage(buffer, [buffer]);
+    });
+  } finally {
+    clearTimeout(timeout);
+    worker.terminate();
+  }
+}
+
+const scripts = {};
+function loadScript(src) {
+  scripts[src] ??= new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.onload = resolve;
+    script.onerror = () => reject(new Error(`Could not load ${src}`));
+    script.src = src;
+    document.head.append(script);
+  });
+  return scripts[src];
 }
 
 // Draws at the given size. The browser applies the photo's EXIF rotation.
@@ -257,7 +324,7 @@ function removePhoto(photo) {
 }
 
 async function renderPreview(photo) {
-  if (photo.removed || photo.failed || photo.version === settingsVersion) return;
+  if (photo.removed || photo.version === settingsVersion) return;
   const version = settingsVersion;
   let canvas;
   try {
@@ -275,8 +342,14 @@ async function renderPreview(photo) {
     if (oldUrl) URL.revokeObjectURL(oldUrl);
   } catch (error) {
     if (photo.removed) return;
-    photo.failed = !photo.editedUrl;
-    photo.badge.textContent = error.message;
+    if (photo.editedUrl) {
+      photo.badge.textContent = error.message;
+    } else {
+      // Never opened: drop it from the grid and carry on with the rest.
+      console.warn(`Skipped ${photo.file.name}:`, error);
+      skipped.push(photo.file.name);
+      removePhoto(photo);
+    }
   } finally {
     if (canvas) freeCanvas(canvas);
   }
@@ -284,19 +357,18 @@ async function renderPreview(photo) {
 
 // Opens the full photo once, then keeps only a small copy for editing.
 async function makeOriginalPreview(photo) {
-  const url = URL.createObjectURL(photo.file);
+  const opened = await openPhoto(photo.file);
   try {
-    const img = await loadImage(url);
-    const scale = Math.min(1, PREVIEW_SIZE / Math.max(img.naturalWidth, img.naturalHeight));
-    const canvas = toCanvas(img,
-      Math.max(1, Math.round(img.naturalWidth * scale)),
-      Math.max(1, Math.round(img.naturalHeight * scale)));
-    img.src = '';
+    const { source, width, height } = opened;
+    const scale = Math.min(1, PREVIEW_SIZE / Math.max(width, height));
+    const canvas = toCanvas(source,
+      Math.max(1, Math.round(width * scale)),
+      Math.max(1, Math.round(height * scale)));
     const blob = await toJpeg(canvas);
     freeCanvas(canvas);
     if (!photo.removed) photo.originalUrl = URL.createObjectURL(blob);
   } finally {
-    URL.revokeObjectURL(url);
+    opened.close();
   }
 }
 
@@ -305,20 +377,21 @@ function downloadPhoto(photo) {
   photo.download.disabled = true;
   photo.download.textContent = 'Saving…';
   enqueue(async () => {
-    const url = URL.createObjectURL(photo.file);
     let canvas;
     try {
       if (photo.removed) return;
-      const img = await loadImage(url);
-      canvas = toCanvas(img, img.naturalWidth, img.naturalHeight);
-      img.src = '';
+      const opened = await openPhoto(photo.file);
+      try {
+        canvas = toCanvas(opened.source, opened.width, opened.height);
+      } finally {
+        opened.close();
+      }
       await applyLook(canvas, look);
       saveFile(await toJpeg(canvas), photo.file.name.replace(/\.[^.]+$/, '') + '-dreamcore.jpg');
     } catch (error) {
       photo.badge.textContent = `Download failed: ${error.message}`;
     } finally {
       if (canvas) freeCanvas(canvas);
-      URL.revokeObjectURL(url);
       photo.download.disabled = false;
       photo.download.textContent = 'Download';
     }
@@ -375,6 +448,7 @@ for (const [name, text, min, max] of CONTROLS) {
 
 $('preset').onclick = usePreset;
 $('files').onchange = (event) => {
+  skipped = [];
   for (const file of event.target.files) addPhoto(file);
   event.target.value = ''; // allows choosing the same photo again
 };

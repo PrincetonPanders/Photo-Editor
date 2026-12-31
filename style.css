@@ -21,6 +21,17 @@ header { padding: 24px 16px 8px; text-align: center; }
 h1 { margin: 0; font-size: 1.7rem; font-weight: 600; }
 header p { margin: 4px 0; color: var(--muted); }
 #status { min-height: 1.4em; font-size: .9rem; }
+#skipped {
+  max-width: 34em;
+  margin: 8px auto;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--ink);
+  font-size: .9rem;
+  overflow-wrap: anywhere;
+}
 #hint { margin: 0 0 12px; text-align: center; font-size: .9rem; color: var(--muted); }
 
 button, .choose span {
