@@ -400,7 +400,7 @@ function applyGrain(canvas, amount) {
   const ctx = canvas.getContext('2d');
   ctx.save();
   ctx.globalCompositeOperation = 'overlay';
-  ctx.globalAlpha = amount * 0.6;
+  ctx.globalAlpha = amount * 0.25;
   ctx.scale(scale, scale);
   ctx.fillStyle = ctx.createPattern(grainTile, 'repeat');
   ctx.fillRect(0, 0, canvas.width / scale, canvas.height / scale);

@@ -35,18 +35,32 @@ for (const name of GRADES) {
   RANGES[`grade_${name}_l`] = [-100, 100];
 }
 
+// Anything not listed is zero.
 const DREAMCORE = {
-  exposure: 0.35,
+  exposure: 0.6,
   contrast: -30,
-  shadows: 40,
-  blacks: 35,
-  temp: -12,
-  tint: 32,
-  vibrance: 40,
+  highlights: -54,
+  shadows: 34,
+  whites: 13,
+  blacks: 78,
+  curve: [[0, 49], [69, 60], [111, 87], [182, 158], [219, 209], [255, 234]],
+  temp: -8,
+  tint: 5,
+  vibrance: 46,
+  saturation: 49,
+  mix_red_h: 5, mix_red_s: -9,
+  mix_orange_h: 13, mix_orange_s: -13,
+  mix_yellow_h: -6, mix_yellow_s: 6, mix_yellow_l: -9,
+  mix_green_s: 26,
+  mix_aqua_h: 10, mix_aqua_s: 14,
+  mix_blue_s: -13, mix_blue_l: 13,
+  mix_purple_s: 15,
+  mix_magenta_h: 18, mix_magenta_s: -3,
   grade_highlights_h: 286,
   grade_highlights_s: 19,
-  glow: 45,
-  grain: 25,
+  clarity: -57,
+  dehaze: -22,
+  grain: 72,
 };
 
 const straightCurve = () => [[0, 0], [255, 255]];
