@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <!-- Blocks fetch/XHR/WebSocket and form posts from this page. -->
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'">
+  <meta name="theme-color" content="#f3e8fb">
+  <title>Dreamcore Editor</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Dreamcore Editor</h1>
+    <p>Your photos stay on this device.</p>
+    <label class="choose">
+      <input id="files" type="file" accept="image/*" multiple>
+      <span>Choose photos</span>
+    </label>
+    <p id="status" role="status"></p>
+  </header>
+
+  <main>
+    <p id="hint" hidden>Tap a photo to compare it with the original.</p>
+    <div id="grid"></div>
+  </main>
+
+  <details id="panel" open>
+    <summary>Adjust all photos</summary>
+    <div id="sliders"></div>
+    <button id="preset" type="button">Reset to dreamcore preset</button>
+  </details>
+
+  <template id="card">
+    <article>
+      <button class="photo" type="button" aria-pressed="false" disabled>
+        <img alt="">
+        <span class="badge">Waiting…</span>
+      </button>
+      <div class="actions">
+        <button class="download" type="button" disabled>Download</button>
+        <button class="remove" type="button">✕</button>
+      </div>
+    </article>
+  </template>
+
+  <script src="app.js"></script>
+</body>
+</html>
