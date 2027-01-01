@@ -124,7 +124,7 @@ h1 { margin: 0; font-size: 1.15rem; font-weight: 600; line-height: 1.2; }
 #notes button { flex: none; padding: 0 14px; pointer-events: auto; }
 #status { margin: 0; padding: 4px 10px; border-radius: 9px; background: rgba(255, 250, 254, .88); color: var(--muted); }
 #status:empty { display: none; }
-#skipped {
+.notice {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -310,12 +310,12 @@ h1 { margin: 0; font-size: 1.15rem; font-weight: 600; line-height: 1.2; }
 
 @media (min-width: 800px) {
   #panel {
-    top: 76px;
+    top: calc(76px + env(safe-area-inset-top));
     left: auto;
     right: 16px;
     bottom: auto;
     width: 340px;
-    max-height: calc(100vh - 92px);
+    max-height: calc(100vh - 92px - env(safe-area-inset-top));
     border: 1px solid var(--line);
     border-radius: 18px;
   }

@@ -127,6 +127,10 @@ async function openAsCanvas(file, size = Infinity, info = {}) {
   }
 }
 
+// Downloads don't work reliably in iPhone home-screen apps, so those use the
+// share sheet instead, which has "Save Image".
+const SAVE_BY_SHARING = navigator.standalone === true && Boolean(navigator.canShare);
+
 function saveFile(blob, name) {
   const link = document.createElement('a');
   link.href = URL.createObjectURL(blob);

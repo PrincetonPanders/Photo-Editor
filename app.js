@@ -217,6 +217,10 @@ function settingsChanged(keys) {
     for (const key of keys) photo.look[key] = structuredClone(settings[key]);
     photo.wanted++;
     if (photo.showOriginal) toggleOriginal(photo);
+    if (photo.ready) {
+      photo.ready = null; // finished before this change
+      showDownloadState(photo);
+    }
   }
   refreshPreviews();
 }
@@ -391,12 +395,16 @@ function showDownloadState(photo) {
   if (viewer.photo === photo) buttons.push($('viewerDownload'));
   for (const button of buttons) {
     button.disabled = Boolean(photo.saving);
-    button.textContent = photo.saving ? 'Saving…' : 'Download';
+    button.textContent = photo.saving ? 'Saving…' : photo.ready ? 'Save photo' : 'Download';
   }
 }
 
 // Goes back to the original file and edits it at full size.
 function downloadPhoto(photo) {
+  if (photo.ready) {
+    sharePhoto(photo);
+    return;
+  }
   const look = structuredClone(photo.look);
   photo.saving = true;
   showDownloadState(photo);
@@ -406,16 +414,44 @@ function downloadPhoto(photo) {
       if (photo.removed) return;
       canvas = await openAsCanvas(photo.file);
       await applyLook(canvas, look);
-      saveFile(await toJpeg(canvas), photo.file.name.replace(/\.[^.]+$/, '') + '-dreamcore.jpg');
+      const blob = await toJpeg(canvas);
+      const name = photo.file.name.replace(/\.[^.]+$/, '') + '-dreamcore.jpg';
+      if (SAVE_BY_SHARING) {
+        photo.ready = new File([blob], name, { type: 'image/jpeg' });
+        sharePhoto(photo, true);
+      } else {
+        saveFile(blob, name);
+      }
     } catch (error) {
-      showProblem(photo, `Download failed: ${error.message}`);
-      if (viewer.photo === photo) $('viewerNote').textContent = `Download failed: ${error.message}`;
+      showDownloadProblem(photo, error);
     } finally {
       if (canvas) freeCanvas(canvas);
       photo.saving = false;
       showDownloadState(photo);
     }
   });
+}
+
+function showDownloadProblem(photo, error) {
+  const text = `Download failed: ${error.message}`;
+  showProblem(photo, text);
+  if (viewer.photo === photo) $('viewerNote').textContent = text;
+}
+
+// Opens the iPhone share sheet. That's only allowed shortly after a tap, so if
+// the photo took a while, the button changes to "Save photo" for a second tap.
+async function sharePhoto(photo, automatic = false) {
+  const file = photo.ready;
+  try {
+    await navigator.share({ files: [file] });
+  } catch (error) {
+    if (error.name !== 'AbortError') { // AbortError: the sheet was closed
+      if (!automatic) showDownloadProblem(photo, error);
+      return;
+    }
+  }
+  if (photo.ready === file) photo.ready = null;
+  showDownloadState(photo);
 }
 
 /* ---------- Start ---------- */
